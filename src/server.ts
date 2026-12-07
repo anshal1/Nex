@@ -1,5 +1,4 @@
 import http, { IncomingMessage, METHODS, ServerResponse } from "http";
-import url from "url";
 
 interface HandlerFnParameter {
   req: IncomingMessage;
@@ -10,6 +9,12 @@ interface Handlers {
   path: string;
   fn: (data: HandlerFnParameter) => void | Promise<void>;
 }
+
+interface QueRequest {
+  handler: Handlers;
+  reqInfo: HandlerFnParameter;
+}
+
 enum Methods {
   GET = "GET",
   POST = "POST",
@@ -22,18 +27,13 @@ export class Server {
   hostname: string;
   port = 3000;
   server: http.Server | null;
-  globalReq: IncomingMessage | null;
-  globalRes: ServerResponse | null;
   handlers: Map<Methods, Handlers[]>;
-  queue: Map<Methods, Handlers[]>;
+
   constructor(hostname: string, port?: number) {
     this.hostname = hostname;
     this.port = port ?? this.port;
     this.server = null;
-    this.globalRes = null;
-    this.globalReq = null;
     this.handlers = new Map();
-    this.queue = new Map();
   }
   get(path: string, fn: (data: HandlerFnParameter) => void | Promise<void>) {
     const exists = this.handlers.get(Methods.GET);
@@ -61,52 +61,63 @@ export class Server {
       }
     }
   }
-  async handleExecuter() {
-    const keys = this.queue.keys();
 
-    for (const key of keys) {
-      setInterval(() => {
-        const queue = this.queue.get(key)!;
-        if (this.globalReq && this.globalRes && queue.length >= 1) {
-          const first = queue.shift()!;
-          const start = Date.now();
-          first.fn({ req: this.globalReq, res: this.globalRes });
-          const end = Date.now() - start;
-          console.log(
-            `${new Date().toLocaleTimeString()}: ${key} ${first.path} - took ${end}ms`,
-          );
-        }
-      });
-    }
-  }
-  run(cb?: (err: Error) => void) {
-    for (const method in Methods) {
-      this.queue.set(method as Methods, []);
-    }
-    this.handleExecuter();
-    this.server = http.createServer((req, res) => {
-      this.globalReq = req;
-      this.globalRes = res;
+  run(cb?: () => void) {
+    this.server = http.createServer(async (req, res) => {
       const { method, url: reqUrl } = req;
       if (!reqUrl) return;
       if (!method) return;
       if (method === "OPTIONS") {
         res.writeHead(204);
-        res.end();
+        res.end(JSON.stringify({}));
         return;
       }
+      const getMethodHandlers = this.handlers.get(method as Methods) ?? [];
+      if (getMethodHandlers.length <= 0) {
+        res.writeHead(204);
+        res.end("");
+        return;
+      }
+      const getPathHandler = getMethodHandlers.find((handler) => {
+        return handler.path == reqUrl;
+      });
+      if (!getPathHandler) {
+        res.writeHead(404);
+        res.end(JSON.stringify({ error: "Not found" }));
+        return;
+      }
+      try {
+        await getPathHandler.fn({ req, res });
+      } catch (err) {
+        console.error(err);
 
-      for (const key of this.handlers.keys()) {
-        if (key.toString() === req.method) {
-          let handlers = this.handlers.get(key as Methods) ?? [];
-          for (const handler of handlers) {
-            if (handler.path === reqUrl) {
-              const get_method_que = this.queue.get(key)!;
-              get_method_que.push(handler);
-              break;
-            }
-          }
+        if (!res.headersSent) {
+          res.writeHead(500, {
+            "Content-Type": "application/json",
+          });
         }
+
+        if (!res.writableEnded) {
+          res.end(
+            JSON.stringify({
+              error: "Internal Server Error",
+            }),
+          );
+        }
+      }
+    });
+    this.server.on("listening", () => {
+      cb?.();
+    });
+    this.server.on("error", (err) => {
+      console.error("Server error:", err);
+    });
+
+    this.server.on("clientError", (err, socket) => {
+      console.error("Client error:", err.message);
+
+      if (socket.writable) {
+        socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
       }
     });
     this.server.listen(this.port, this.hostname);
