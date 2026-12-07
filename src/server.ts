@@ -28,12 +28,14 @@ export class Server {
   port = 3000;
   server: http.Server | null;
   handlers: Map<Methods, Handlers[]>;
+  queue: Map<Methods, QueRequest[]>;
 
   constructor(hostname: string, port?: number) {
     this.hostname = hostname;
     this.port = port ?? this.port;
     this.server = null;
     this.handlers = new Map();
+    this.queue = new Map();
   }
   get(path: string, fn: (data: HandlerFnParameter) => void | Promise<void>) {
     const exists = this.handlers.get(Methods.GET);
@@ -62,7 +64,49 @@ export class Server {
     }
   }
 
+  queueExec() {
+    const keys = this.queue.keys();
+    keys.forEach((key) => {
+      setInterval(async () => {
+        const queue = this.queue.get(key) ?? [];
+        if (queue.length >= 1) {
+          let handler = queue.shift()!;
+          await this.execute_handler(handler.handler, handler.reqInfo);
+        }
+      });
+    });
+  }
+
+  private async execute_handler(
+    handler: Handlers,
+    reqInfo: HandlerFnParameter,
+  ) {
+    try {
+      await handler.fn(reqInfo);
+    } catch (err) {
+      console.error(err);
+      const { res } = reqInfo;
+      if (!res.headersSent) {
+        res.writeHead(500, {
+          "Content-Type": "application/json",
+        });
+      }
+
+      if (!res.writableEnded) {
+        res.end(
+          JSON.stringify({
+            error: "Internal Server Error",
+          }),
+        );
+      }
+    }
+  }
+
   run(cb?: () => void) {
+    for (const met in Methods) {
+      this.queue.set(met as Methods, []);
+    }
+    this.queueExec();
     this.server = http.createServer(async (req, res) => {
       const { method, url: reqUrl } = req;
       if (!reqUrl) return;
@@ -86,25 +130,10 @@ export class Server {
         res.end(JSON.stringify({ error: "Not found" }));
         return;
       }
-      try {
-        await getPathHandler.fn({ req, res });
-      } catch (err) {
-        console.error(err);
-
-        if (!res.headersSent) {
-          res.writeHead(500, {
-            "Content-Type": "application/json",
-          });
-        }
-
-        if (!res.writableEnded) {
-          res.end(
-            JSON.stringify({
-              error: "Internal Server Error",
-            }),
-          );
-        }
-      }
+      // this.queue
+      //   .get(method as Methods)
+      //   ?.push({ handler: getPathHandler, reqInfo: { req, res } });
+      this.execute_handler(getPathHandler, { req, res });
     });
     this.server.on("listening", () => {
       cb?.();
