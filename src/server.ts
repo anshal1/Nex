@@ -27,12 +27,36 @@ enum Methods {
 
 class Request extends IncomingMessage {
   body: string;
+  handlerPath: string;
   constructor(socket: Socket) {
     super(socket);
     this.body = "";
+    this.handlerPath = "";
   }
   json() {
     return JSON.parse(this.body);
+  }
+  query() {
+    const url = new URL(this.url!, `http://${this.headers.host}`);
+    return Object.fromEntries(url.searchParams);
+  }
+  params() {
+    const url = new URL(this.url!, `http://${this.headers.host}`);
+    const handlerPath = new URL(
+      this.handlerPath,
+      `http://${this.headers.host}`,
+    );
+    const hostPathName = url.pathname.split("/");
+    const handlerPathName = handlerPath.pathname.split("/");
+    const params: Record<string, string> = {};
+    for (let i = 0; i < handlerPath.pathname.length; i++) {
+      const pName = handlerPathName[i] ?? "";
+      if (!pName.startsWith(":")) continue;
+      if (pName) {
+        params[pName.replaceAll(":", "")] = hostPathName[i] ?? "";
+      }
+    }
+    return params;
   }
 }
 
@@ -52,6 +76,7 @@ export class Server {
   server: http.Server | null;
   handlers: Map<Methods, Handlers[]>;
   queue: Map<Methods, QueRequest[]>;
+  paths: Set<String>;
 
   constructor(hostname: string, port?: number) {
     this.hostname = hostname;
@@ -59,8 +84,10 @@ export class Server {
     this.server = null;
     this.handlers = new Map();
     this.queue = new Map();
+    this.paths = new Set();
   }
   get(path: string, fn: (data: HandlerFnParameter) => void | Promise<void>) {
+    this.paths.add(path);
     const exists = this.handlers.get(Methods.GET);
     if (!exists) {
       this.handlers.set(Methods.GET, [{ path, fn }]);
@@ -74,6 +101,7 @@ export class Server {
     }
   }
   post(path: string, fn: (data: HandlerFnParameter) => void | Promise<void>) {
+    this.paths.add(path);
     const exists = this.handlers.get(Methods.POST);
     if (!exists) {
       this.handlers.set(Methods.POST, [{ path, fn }]);
@@ -115,19 +143,41 @@ export class Server {
       console.error(err);
       const { res } = reqInfo;
       if (!res.headersSent) {
-        res.writeHead(500, {
-          "Content-Type": "application/json",
-        });
-      }
-
-      if (!res.writableEnded) {
-        res.end(
-          JSON.stringify({
-            error: "Internal Server Error",
-          }),
-        );
+        res.json({ error: "Internal server error" });
       }
     }
+  }
+  private urlParser(url: URL) {
+    const pathName: string[] = [];
+    url.pathname.split("/").forEach((p) => {
+      if (p) pathName.push(p);
+    });
+    const query = Object.fromEntries(url.searchParams);
+    return { pathname: pathName, query };
+  }
+
+  private comparePaths(handlerUrl: URL, url: URL): boolean {
+    const host = this.urlParser(url);
+    const handler = this.urlParser(handlerUrl);
+    if (
+      handler.pathname.length < host.pathname.length ||
+      handler.pathname.length > host.pathname.length
+    )
+      return false;
+
+    let pathMatch = true;
+    for (let i = 1; i < handler.pathname.length; i++) {
+      const curr = handler.pathname[i];
+      if (curr?.startsWith(":")) {
+        continue;
+      }
+      if (curr != host.pathname[i]) {
+        pathMatch = false;
+      } else {
+        pathMatch = true;
+      }
+    }
+    return pathMatch;
   }
 
   run(cb?: () => void) {
@@ -138,29 +188,34 @@ export class Server {
     this.server = http.createServer(
       { IncomingMessage: Request, ServerResponse: Response },
       async (req, res) => {
+        const url = new URL(req.url!, `http://${req.headers.origin}`);
         const buffer: unknown[] = [];
         const { method, url: reqUrl } = req;
         if (!reqUrl) return;
         if (!method) return;
         if (method === "OPTIONS") {
-          res.writeHead(204);
-          res.end(JSON.stringify({}));
+          res.json({}, 204);
           return;
         }
         const getMethodHandlers = this.handlers.get(method as Methods) ?? [];
         if (getMethodHandlers.length <= 0) {
-          res.writeHead(204);
-          res.end("");
+          res.json({}, 204);
           return;
         }
+
         const getPathHandler = getMethodHandlers.find((handler) => {
-          return handler.path == reqUrl;
+          const parsedMethodpath = new URL(
+            handler.path,
+            `http://${req.headers.origin}`,
+          );
+          return this.comparePaths(parsedMethodpath, url);
         });
+
         if (!getPathHandler) {
-          res.writeHead(404);
-          res.end(JSON.stringify({ error: "Not found" }));
+          res.json({ error: "Not found" }, 404);
           return;
         }
+        req.handlerPath = getPathHandler.path;
         if (method != Methods.GET) {
           req.on("data", (chunk) => {
             buffer.push(chunk);
