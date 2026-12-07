@@ -1,8 +1,9 @@
 import http, { IncomingMessage, METHODS, ServerResponse } from "http";
+import type { Socket } from "net";
 
 interface HandlerFnParameter {
-  req: IncomingMessage;
-  res: ServerResponse;
+  req: Request;
+  res: Response;
 }
 
 interface Handlers {
@@ -23,6 +24,28 @@ enum Methods {
   PATCH = "PATCH",
   OPTIONS = "OPTIONS",
 }
+
+class Request extends IncomingMessage {
+  body: string;
+  constructor(socket: Socket) {
+    super(socket);
+    this.body = "";
+  }
+  json() {
+    return JSON.parse(this.body);
+  }
+}
+
+class Response extends ServerResponse<Request> {
+  constructor(req: Request) {
+    super(req);
+  }
+  json(data: Record<any, unknown>, status?: number) {
+    this.writeHead(status ?? 200, { "Content-Type": "application/json" });
+    this.end(JSON.stringify(data));
+  }
+}
+
 export class Server {
   hostname: string;
   port = 3000;
@@ -82,7 +105,12 @@ export class Server {
     reqInfo: HandlerFnParameter,
   ) {
     try {
+      const start = Date.now();
       await handler.fn(reqInfo);
+      const end = Date.now() - start;
+      console.log(
+        `${new Date().toLocaleTimeString()} ${reqInfo.req.method} ${reqInfo.req.url} took ${end}ms`,
+      );
     } catch (err) {
       console.error(err);
       const { res } = reqInfo;
@@ -106,35 +134,49 @@ export class Server {
     for (const met in Methods) {
       this.queue.set(met as Methods, []);
     }
-    this.queueExec();
-    this.server = http.createServer(async (req, res) => {
-      const { method, url: reqUrl } = req;
-      if (!reqUrl) return;
-      if (!method) return;
-      if (method === "OPTIONS") {
-        res.writeHead(204);
-        res.end(JSON.stringify({}));
-        return;
-      }
-      const getMethodHandlers = this.handlers.get(method as Methods) ?? [];
-      if (getMethodHandlers.length <= 0) {
-        res.writeHead(204);
-        res.end("");
-        return;
-      }
-      const getPathHandler = getMethodHandlers.find((handler) => {
-        return handler.path == reqUrl;
-      });
-      if (!getPathHandler) {
-        res.writeHead(404);
-        res.end(JSON.stringify({ error: "Not found" }));
-        return;
-      }
-      // this.queue
-      //   .get(method as Methods)
-      //   ?.push({ handler: getPathHandler, reqInfo: { req, res } });
-      this.execute_handler(getPathHandler, { req, res });
-    });
+    // this.queueExec();
+    this.server = http.createServer(
+      { IncomingMessage: Request, ServerResponse: Response },
+      async (req, res) => {
+        const buffer: unknown[] = [];
+        const { method, url: reqUrl } = req;
+        if (!reqUrl) return;
+        if (!method) return;
+        if (method === "OPTIONS") {
+          res.writeHead(204);
+          res.end(JSON.stringify({}));
+          return;
+        }
+        const getMethodHandlers = this.handlers.get(method as Methods) ?? [];
+        if (getMethodHandlers.length <= 0) {
+          res.writeHead(204);
+          res.end("");
+          return;
+        }
+        const getPathHandler = getMethodHandlers.find((handler) => {
+          return handler.path == reqUrl;
+        });
+        if (!getPathHandler) {
+          res.writeHead(404);
+          res.end(JSON.stringify({ error: "Not found" }));
+          return;
+        }
+        if (method != Methods.GET) {
+          req.on("data", (chunk) => {
+            buffer.push(chunk);
+          });
+          req.on("end", () => {
+            req.body = buffer.concat().toString();
+            this.execute_handler(getPathHandler, { req, res });
+          });
+        } else {
+          this.execute_handler(getPathHandler, { req, res });
+        }
+        // this.queue
+        //   .get(method as Methods)
+        //   ?.push({ handler: getPathHandler, reqInfo: { req, res } });
+      },
+    );
     this.server.on("listening", () => {
       cb?.();
     });

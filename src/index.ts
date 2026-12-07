@@ -14,13 +14,9 @@ server.get("/test", ({ req, res }) => {
 });
 
 server.post("/", async ({ req, res }) => {
-  res.writeHead(200, { "Content-Type": "application/json" });
-  await new Promise((resolve) => {
-    setTimeout(() => {
-      resolve(true);
-    }, 2000);
-  });
-  res.end(JSON.stringify({ message: "A user was created" }));
+  const body = req.json();
+  console.log(body);
+  res.json(body);
 });
 server.run(() => {
   console.log("Server Is running");
