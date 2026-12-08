@@ -25,6 +25,14 @@ enum Methods {
   OPTIONS = "OPTIONS",
 }
 
+export class NexErr extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 class Request extends IncomingMessage {
   body: string;
   handlerPath: string;
@@ -68,6 +76,13 @@ class Response extends ServerResponse<Request> {
     this.writeHead(status ?? 200, { "Content-Type": "application/json" });
     this.end(JSON.stringify(data));
   }
+  error(err: unknown) {
+    if (err instanceof NexErr) {
+      this.json({ error: err.message }, err.status);
+    } else {
+      this.json({ error: (err as Error).message }, 500);
+    }
+  }
 }
 
 export class Server {
@@ -105,6 +120,51 @@ export class Server {
     const exists = this.handlers.get(Methods.POST);
     if (!exists) {
       this.handlers.set(Methods.POST, [{ path, fn }]);
+    } else {
+      const fnAlreadyExists = exists.find((handler) => {
+        return handler.path === path;
+      });
+      if (!fnAlreadyExists) {
+        exists.push({ path, fn });
+      }
+    }
+  }
+
+  put(path: string, fn: (data: HandlerFnParameter) => void | Promise<void>) {
+    this.paths.add(path);
+    const exists = this.handlers.get(Methods.PUT);
+    if (!exists) {
+      this.handlers.set(Methods.PUT, [{ path, fn }]);
+    } else {
+      const fnAlreadyExists = exists.find((handler) => {
+        return handler.path === path;
+      });
+      if (!fnAlreadyExists) {
+        exists.push({ path, fn });
+      }
+    }
+  }
+
+  delete(path: string, fn: (data: HandlerFnParameter) => void | Promise<void>) {
+    this.paths.add(path);
+    const exists = this.handlers.get(Methods.DELETE);
+    if (!exists) {
+      this.handlers.set(Methods.DELETE, [{ path, fn }]);
+    } else {
+      const fnAlreadyExists = exists.find((handler) => {
+        return handler.path === path;
+      });
+      if (!fnAlreadyExists) {
+        exists.push({ path, fn });
+      }
+    }
+  }
+
+  patch(path: string, fn: (data: HandlerFnParameter) => void | Promise<void>) {
+    this.paths.add(path);
+    const exists = this.handlers.get(Methods.PATCH);
+    if (!exists) {
+      this.handlers.set(Methods.PATCH, [{ path, fn }]);
     } else {
       const fnAlreadyExists = exists.find((handler) => {
         return handler.path === path;
