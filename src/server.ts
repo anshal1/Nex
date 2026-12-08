@@ -42,6 +42,11 @@ class Request extends IncomingMessage {
     this.handlerPath = "";
   }
   json() {
+    if (this.headers["content-type"] !== "application/json")
+      throw new NexErr(
+        "Content-type in not application/json, cannot user .json method on the body",
+        500,
+      );
     return JSON.parse(this.body);
   }
   query() {
@@ -248,6 +253,9 @@ export class Server {
     this.server = http.createServer(
       { IncomingMessage: Request, ServerResponse: Response },
       async (req, res) => {
+        req.on("data", (chunk) => {
+          buffer.push(chunk);
+        });
         const url = new URL(req.url!, `http://${req.headers.origin}`);
         const buffer: unknown[] = [];
         const { method, url: reqUrl } = req;
@@ -277,9 +285,6 @@ export class Server {
         }
         req.handlerPath = getPathHandler.path;
         if (method != Methods.GET) {
-          req.on("data", (chunk) => {
-            buffer.push(chunk);
-          });
           req.on("end", () => {
             req.body = buffer.concat().toString();
             this.execute_handler(getPathHandler, { req, res });
